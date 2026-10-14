@@ -307,6 +307,10 @@ class WhisperMacApp {
       this.trayService?.refreshTrayMenu();
       this.settingsService.broadcastWhisperModelUpdate(modelName);
     });
+    this.transcriptionPluginManager.on("whisper-language-changed", (language: string) => {
+      this.trayService?.refreshTrayMenu();
+      this.settingsService.broadcastWhisperLanguageUpdate(language);
+    });
 
     this.settingsManager.on("shortcuts-resume", () => {
       console.log("Shortcuts resume requested, re-registering hotkeys...");

@@ -46,6 +46,8 @@ export interface PluginSchemaItem {
     label: string;
     description?: string;
     size?: string;
+    /** Restrict language choices for models that support only a subset. */
+    supportedLanguages?: string[];
   }>;
   min?: number;
   max?: number;

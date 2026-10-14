@@ -76,7 +76,9 @@ export default {
       activePlugin: null,
       removeActivePluginListener: null,
       removeWhisperModelListener: null,
+      removeWhisperLanguageListener: null,
       whisperModelRevision: 0,
+      whisperLanguageRevision: 0,
       pluginDataInfo: [],
       pluginDataItems: {},
       expandedActions: {},
@@ -219,6 +221,7 @@ export default {
         // Keep the saved baseline separate from the current session selection.
         await this.refreshSessionPlugin();
         await this.refreshSessionWhisperModel();
+        await this.refreshSessionWhisperLanguage();
         // Fetch AI capabilities of active plugin
         await this.fetchActivePluginAiCapabilities();
 
@@ -309,6 +312,11 @@ export default {
         this.whisperModelRevision++;
         this.applySessionWhisperModel(modelName);
       });
+      this.removeWhisperLanguageListener?.();
+      this.removeWhisperLanguageListener = window.electronAPI.onWhisperLanguageUpdated((language) => {
+        this.whisperLanguageRevision++;
+        this.applySessionWhisperLanguage(language);
+      });
 
       window.electronAPI.onSettingsUpdated(async (newSettings) => {
         // Update local settings to stay in sync with backend
@@ -317,6 +325,7 @@ export default {
         this.originalSettings = deepClone(this.settings);
         await this.refreshSessionPlugin();
         await this.refreshSessionWhisperModel();
+        await this.refreshSessionWhisperLanguage();
         await this.fetchActivePluginAiCapabilities();
       });
     },
@@ -340,6 +349,20 @@ export default {
       const modelName = await window.electronAPI.getSessionWhisperModel();
       // Do not overwrite a newer tray notification with an older IPC response.
       if (revision === this.whisperModelRevision) this.applySessionWhisperModel(modelName);
+    },
+
+    applySessionWhisperLanguage(language) {
+      if (!language) return;
+      this.settings.plugin ||= {};
+      this.settings.plugin["whisper-cpp"] ||= {};
+      this.settings.plugin["whisper-cpp"].language = language;
+    },
+
+    async refreshSessionWhisperLanguage() {
+      const revision = this.whisperLanguageRevision;
+      const language = await window.electronAPI.getSessionWhisperLanguage();
+      // Do not overwrite a newer tray notification with an older IPC response.
+      if (revision === this.whisperLanguageRevision) this.applySessionWhisperLanguage(language);
     },
 
 
@@ -599,6 +622,8 @@ export default {
         if (sessionModel && savedModel && sessionModel !== savedModel) {
           await window.electronAPI.setSessionWhisperModel(savedModel);
         }
+        const savedLanguage = this.originalSettings.plugin?.["whisper-cpp"]?.language;
+        if (savedLanguage) await window.electronAPI.setSessionWhisperLanguage(savedLanguage);
         if ((await getActivePlugin()) !== savedPlugin) {
           await window.electronAPI.switchPlugin(savedPlugin);
         }
@@ -1172,6 +1197,7 @@ export default {
   beforeUnmount() {
     this.removeActivePluginListener?.();
     this.removeWhisperModelListener?.();
+    this.removeWhisperLanguageListener?.();
   },
 
   mounted() {

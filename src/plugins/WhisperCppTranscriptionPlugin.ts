@@ -739,6 +739,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         label: "Tiny English",
         description: "English only, fastest option",
         size: "77.7 MB",
+        supportedLanguages: ["en"],
       },
       {
         value: "ggml-tiny-q5_1.bin",
@@ -763,6 +764,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         label: "Base English",
         description: "English only, recommended for most users",
         size: "148 MB",
+        supportedLanguages: ["en"],
       },
       {
         value: "ggml-base-q5_1.bin",
@@ -787,6 +789,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         label: "Small English",
         description: "English only, higher accuracy",
         size: "488 MB",
+        supportedLanguages: ["en"],
       },
       {
         value: "ggml-medium.bin",
@@ -799,6 +802,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         label: "Medium English",
         description: "English only, very accurate",
         size: "1.53 GB",
+        supportedLanguages: ["en"],
       },
       {
         value: "ggml-large-v2.bin",
@@ -896,6 +900,26 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
     }
 
     return options;
+  }
+
+  getLanguageOptionsForModel(modelName = this.options.model) {
+    const schema = this.getSchema();
+    const languageOptions = schema.find((item) => item.key === "language")?.options || [];
+    const modelOption = schema.find((item) => item.key === "model")?.options
+      ?.find((option) => option.value === modelName);
+    const supportedLanguages = modelOption?.supportedLanguages;
+
+    if (!supportedLanguages) return languageOptions;
+    return languageOptions.filter((option) =>
+      option.value === "auto" || supportedLanguages.includes(option.value),
+    );
+  }
+
+  selectLanguage(language: string): void {
+    if (!this.getLanguageOptionsForModel().some((option) => option.value === language)) {
+      throw new Error(`Language ${language} is not supported by model ${this.options.model}.`);
+    }
+    this.options = { ...this.options, language };
   }
 
   async validateOptions(
@@ -1207,9 +1231,14 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
     if (!stats?.isFile() || stats.size === 0) {
       throw new Error(`Model ${modelName} is not downloaded. Download it in Settings first.`);
     }
-    // Validate everything before committing either runtime value.
+    const supportedLanguages = this.getLanguageOptionsForModel(modelName);
+    const currentLanguage = this.options.language || "auto";
+    const nextLanguage = supportedLanguages.some((option) => option.value === currentLanguage)
+      ? currentLanguage
+      : supportedLanguages.find((option) => option.value === "en")?.value || "auto";
+    // Validate everything before committing runtime values.
     if (modelName !== this.options.model) this.cancelPendingWork();
-    this.options = { ...this.options, model: modelName };
+    this.options = { ...this.options, model: modelName, language: nextLanguage };
     this.modelPath = modelPath;
   }
 
@@ -1222,7 +1251,15 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
     const previousModelPath = this.modelPath;
     if (options.model && options.model !== previousModel) this.cancelPendingWork();
     const previousRunOnAll = this.options.runOnAll;
-    this.setOptions(options);
+    const nextOptions = { ...options };
+    if (nextOptions.model) {
+      const nextLanguage = nextOptions.language || this.options.language || "auto";
+      const supportedLanguages = this.getLanguageOptionsForModel(nextOptions.model);
+      if (!supportedLanguages.some((option) => option.value === nextLanguage)) {
+        nextOptions.language = supportedLanguages.find((option) => option.value === "en")?.value || "auto";
+      }
+    }
+    this.setOptions(nextOptions);
 
     // Handle runOnAll setting changes
     if (

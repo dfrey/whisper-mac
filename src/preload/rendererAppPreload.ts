@@ -284,10 +284,18 @@ const settingsAPI = {
   getSessionWhisperModel: () => ipcRenderer.invoke("settings:getSessionWhisperModel"),
   setSessionWhisperModel: (modelName: string) =>
     ipcRenderer.invoke("settings:setSessionWhisperModel", modelName),
+  getSessionWhisperLanguage: () => ipcRenderer.invoke("settings:getSessionWhisperLanguage"),
+  setSessionWhisperLanguage: (language: string) =>
+    ipcRenderer.invoke("settings:setSessionWhisperLanguage", language),
   onWhisperModelUpdated: (callback: (modelName: string) => void) => {
     const listener = (_event: IpcRendererEvent, modelName: string) => callback(modelName);
     ipcRenderer.on("settings:whisperModelUpdated", listener);
     return () => ipcRenderer.removeListener("settings:whisperModelUpdated", listener);
+  },
+  onWhisperLanguageUpdated: (callback: (language: string) => void) => {
+    const listener = (_event: IpcRendererEvent, language: string) => callback(language);
+    ipcRenderer.on("settings:whisperLanguageUpdated", listener);
+    return () => ipcRenderer.removeListener("settings:whisperLanguageUpdated", listener);
   },
   onSettingsUpdated: (callback: (settings: Record<string, any>) => void) => {
     ipcRenderer.on("settings:updated", (_event, settings) =>

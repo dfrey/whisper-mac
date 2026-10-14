@@ -8,6 +8,7 @@ import {
 } from "electron";
 import { join } from "path";
 import { TranscriptionPluginManager } from "../plugins/TranscriptionPluginManager";
+import type { WhisperCppTranscriptionPlugin } from "../plugins/WhisperCppTranscriptionPlugin";
 import { NotificationService } from "./NotificationService";
 import { SettingsManager } from "../config/SettingsManager";
 import { appStore, SetupStatus } from "../core/AppStore";
@@ -147,6 +148,46 @@ export class TrayService {
     try {
       if (!this.canSwitchWhisperModel()) throw new Error("Wait until Whisper is idle before switching models.");
       this.pluginManager.setSessionWhisperModel(modelName);
+    } catch (error) {
+      await this.notificationService.sendErrorNotification(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      await this.refreshTrayMenu();
+    }
+  }
+
+  private generateWhisperLanguageSubmenu(): Electron.MenuItemConstructorOptions | null {
+    if (this.pluginManager.getActivePluginName() !== "whisper-cpp") return null;
+    const plugin = this.pluginManager.getPlugin("whisper-cpp") as WhisperCppTranscriptionPlugin | null;
+    if (!plugin) return null;
+    const schema = plugin.getSchema().find((item) => item.key === "language");
+    if (!schema) return null;
+    const current = plugin.getOptions().language || schema.default;
+    const languageOptions = plugin.getLanguageOptionsForModel(plugin.getOptions().model);
+    const blockers = this.getWhisperModelSwitchBlockers();
+    const enabled = blockers.length === 0;
+    const submenu: Electron.MenuItemConstructorOptions[] = languageOptions.map((language) => ({
+      label: language.label,
+      type: "radio",
+      checked: language.value === current,
+      enabled,
+      click: () => this.selectWhisperLanguage(language.value),
+    }));
+
+    if (!languageOptions.some((language) => language.value === current)) {
+      submenu.unshift({ label: `${current} (unavailable)`, enabled: false });
+    }
+    return {
+      label: `Transcription Language: ${languageOptions.find((language) => language.value === current)?.label || current}`,
+      submenu,
+    };
+  }
+
+  private async selectWhisperLanguage(language: string): Promise<void> {
+    try {
+      if (!this.canSwitchWhisperModel()) throw new Error("Wait until Whisper is idle before changing language.");
+      this.pluginManager.setSessionWhisperLanguage(language);
     } catch (error) {
       await this.notificationService.sendErrorNotification(
         error instanceof Error ? error.message : String(error),
@@ -300,6 +341,9 @@ export class TrayService {
 
       const modelMenu = this.generateWhisperModelSubmenu();
       if (modelMenu) menuItems.push(modelMenu);
+
+      const languageMenu = this.generateWhisperLanguageSubmenu();
+      if (languageMenu) menuItems.push(languageMenu);
 
       menuItems.push(
         {

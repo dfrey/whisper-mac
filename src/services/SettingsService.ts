@@ -120,6 +120,15 @@ export class SettingsService {
       }
       this.requirePluginManager().setSessionWhisperModel(modelName);
     });
+    ipcMain.handle("settings:getSessionWhisperLanguage", () =>
+      this.requirePluginManager().getSessionWhisperLanguage(),
+    );
+    ipcMain.handle("settings:setSessionWhisperLanguage", (_event, language: string) => {
+      if (this.unifiedModelDownloadService?.isDownloading()) {
+        throw new Error("Wait for the current model download to finish.");
+      }
+      this.requirePluginManager().setSessionWhisperLanguage(language);
+    });
     // Get settings schema
     ipcMain.handle("settings:getSchema", async () => {
       try {
@@ -1414,6 +1423,14 @@ export class SettingsService {
     });
   }
 
+  public broadcastWhisperLanguageUpdate(language: string): void {
+    BrowserWindow.getAllWindows().forEach((window) => {
+      if (!window.isDestroyed()) {
+        window.webContents.send("settings:whisperLanguageUpdated", language);
+      }
+    });
+  }
+
   public broadcastSettingsUpdate(): void {
     const settings = this.settingsManager.getAll();
 
@@ -1570,6 +1587,8 @@ export class SettingsService {
     ipcMain.removeHandler("settings:switchPlugin");
     ipcMain.removeHandler("settings:getSessionWhisperModel");
     ipcMain.removeHandler("settings:setSessionWhisperModel");
+    ipcMain.removeHandler("settings:getSessionWhisperLanguage");
+    ipcMain.removeHandler("settings:setSessionWhisperLanguage");
     ipcMain.removeHandler("settings:testPluginActivation");
     ipcMain.removeHandler("settings:validatePluginApiKey");
     ipcMain.removeHandler("settings:getActivePluginAiCapabilities");

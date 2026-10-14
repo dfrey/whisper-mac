@@ -50,4 +50,12 @@ test("Settings' actual preload exposes plugin updates and listener cleanup", () 
   expect(models).toEqual(["ggml-small.bin"]);
   removeModelListener();
   expect(ipcRenderer.listenerCount("settings:whisperModelUpdated")).toBe(0);
+  expect(typeof exposed.electronAPI.getSessionWhisperLanguage).toBe("function");
+  expect(typeof exposed.electronAPI.setSessionWhisperLanguage).toBe("function");
+  const languages: string[] = [];
+  const removeLanguageListener = exposed.electronAPI.onWhisperLanguageUpdated((language: string) => languages.push(language));
+  ipcRenderer.emit("settings:whisperLanguageUpdated", {}, "it");
+  expect(languages).toEqual(["it"]);
+  removeLanguageListener();
+  expect(ipcRenderer.listenerCount("settings:whisperLanguageUpdated")).toBe(0);
 });

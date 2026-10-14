@@ -24,9 +24,14 @@ export class TranscriptionPluginManager extends EventEmitter {
   private bufferedAudioChunks: Float32Array[] = [];
   private audioSpeedMultiplier: number = 1.0;
   private sessionWhisperModel: string | null = null;
+  private sessionWhisperLanguage: string | null = null;
 
   getSessionWhisperModel(): string | null {
     return this.sessionWhisperModel;
+  }
+
+  getSessionWhisperLanguage(): string | null {
+    return this.sessionWhisperLanguage;
   }
 
   setSessionWhisperModel(modelName: string): void {
@@ -43,6 +48,20 @@ export class TranscriptionPluginManager extends EventEmitter {
     this.rememberSessionWhisperModel();
   }
 
+  setSessionWhisperLanguage(language: string): void {
+    if (appStore.select((s) =>
+      s.dictation.state !== "idle" ||
+      s.app.status !== "idle"
+    )) {
+      throw new Error("Wait until dictation and app setup finish before changing language.");
+    }
+    const plugin = this.getPlugin("whisper-cpp") as WhisperCppTranscriptionPlugin | null;
+    if (!plugin) throw new Error("Whisper.cpp is not registered");
+    if (plugin.isWarmingUp()) throw new Error("Wait for Whisper warm-up to finish before changing language.");
+    plugin.selectLanguage(language);
+    this.rememberSessionWhisperLanguage();
+  }
+
   /** Called only after a successful tray or Settings model change. No disk writes. */
   rememberSessionWhisperModel(): void {
     const plugin = this.getPlugin("whisper-cpp");
@@ -51,6 +70,17 @@ export class TranscriptionPluginManager extends EventEmitter {
     this.config.setPluginConfig({ "whisper-cpp": { ...options } });
     this.sessionWhisperModel = options.model;
     this.emit("whisper-model-changed", options.model);
+    this.rememberSessionWhisperLanguage();
+  }
+
+  /** Called only after a successful tray or model selection. No disk writes. */
+  rememberSessionWhisperLanguage(): void {
+    const plugin = this.getPlugin("whisper-cpp");
+    const options = plugin?.getOptions();
+    if (!options?.language) return;
+    this.config.setPluginConfig({ "whisper-cpp": { ...options } });
+    this.sessionWhisperLanguage = options.language;
+    this.emit("whisper-language-changed", options.language);
   }
 
   constructor(config: AppConfig) {
