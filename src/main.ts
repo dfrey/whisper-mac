@@ -440,7 +440,7 @@ class WhisperMacApp {
       this.dockIconRelPath,
       (s) => this.appStateManager.getStatusMessage(s),
       () => this.handleTrayClick(),
-      () => this.settingsService.openSettingsWindow(),
+      (sectionId) => this.settingsService.openSettingsWindow(sectionId),
       this.transcriptionPluginManager,
       this.notificationService,
       this.settingsManager,

@@ -114,11 +114,11 @@ export class SettingsService {
     ipcMain.handle("settings:getSessionWhisperModel", () =>
       this.requirePluginManager().getSessionWhisperModel(),
     );
-    ipcMain.handle("settings:setSessionWhisperModel", (_event, modelName: string) => {
+    ipcMain.handle("settings:setSessionWhisperModel", async (_event, modelName: string) => {
       if (this.unifiedModelDownloadService?.isDownloading()) {
         throw new Error("Wait for the current model download to finish.");
       }
-      this.requirePluginManager().setSessionWhisperModel(modelName);
+      await this.requirePluginManager().setSessionWhisperModel(modelName);
     });
     ipcMain.handle("settings:getSessionWhisperLanguage", () =>
       this.requirePluginManager().getSessionWhisperLanguage(),

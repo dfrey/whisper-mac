@@ -11,6 +11,41 @@ interface ProcessResult {
   error?: string;
 }
 
+type FocusedElementDetails = {
+  application: string;
+  role: string | null;
+  subrole: string | null;
+  identifier: string | null;
+  value: string | null;
+};
+
+function normalizeForPasteCheck(value: string): string {
+  return value.normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
+function countOccurrences(value: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let offset = 0;
+  while ((offset = value.indexOf(needle, offset)) !== -1) {
+    count++;
+    offset += needle.length;
+  }
+  return count;
+}
+
+function hasSameFocusedElement(
+  before: FocusedElementDetails,
+  after: FocusedElementDetails,
+): boolean {
+  if (
+    before.application !== after.application ||
+    before.role !== after.role ||
+    before.subrole !== after.subrole
+  ) return false;
+  return !before.identifier || !after.identifier || before.identifier === after.identifier;
+}
+
 export class TextInjectionService {
   private static readonly TIMEOUT_MS = 10000;
 
@@ -41,8 +76,66 @@ export class TextInjectionService {
       }
 
       if (macInput && typeof macInput.injectText === "function") {
-        console.log("insertText: Using macInput.injectText");
+        let pasteTarget = "unknown";
+        let focusedBefore: FocusedElementDetails | null = null;
+        try {
+          // Native helper returns `window title|application name`; don't log the
+          // dictated text, only where the simulated paste is being sent.
+          pasteTarget = macInput.getWindowAppDetails?.() || pasteTarget;
+          focusedBefore = macInput.getFocusedElementDetails?.() || null;
+        } catch (targetError) {
+          console.warn("insertText: Could not inspect focused element:", targetError);
+        }
+        console.log(`insertText: Native paste target (window|app): ${pasteTarget}`);
+        console.log("insertText: Focused element before paste:", JSON.stringify({
+          application: focusedBefore?.application || null,
+          role: focusedBefore?.role || null,
+          subrole: focusedBefore?.subrole || null,
+          hasIdentifier: Boolean(focusedBefore?.identifier),
+          valueAvailable: typeof focusedBefore?.value === "string",
+        }));
+        const injectionStartedAt = Date.now();
         macInput.injectText(text);
+        console.log(
+          `insertText: Native paste routine returned after ${Date.now() - injectionStartedAt}ms`,
+        );
+        await this.delay(150);
+        let focusedAfter: FocusedElementDetails | null = null;
+        try {
+          focusedAfter = macInput.getFocusedElementDetails?.() || null;
+        } catch (targetError) {
+          console.warn("insertText: Could not inspect focused element after paste:", targetError);
+        }
+
+        let verification = "unavailable";
+        if (focusedBefore && focusedAfter) {
+          if (!hasSameFocusedElement(focusedBefore, focusedAfter)) {
+            verification = "target-changed";
+          } else if (
+            typeof focusedBefore.value === "string" &&
+            typeof focusedAfter.value === "string"
+          ) {
+            const beforeValue = normalizeForPasteCheck(focusedBefore.value);
+            const afterValue = normalizeForPasteCheck(focusedAfter.value);
+            const expectedText = normalizeForPasteCheck(text);
+            const appearedMoreOften =
+              countOccurrences(afterValue, expectedText) >
+              countOccurrences(beforeValue, expectedText);
+            verification = appearedMoreOften
+              ? "confirmed"
+              : beforeValue === afterValue
+                ? "unchanged"
+                : "changed-no-match";
+          }
+        }
+        console.log("insertText: Focused element after paste:", JSON.stringify({
+          application: focusedAfter?.application || null,
+          role: focusedAfter?.role || null,
+          subrole: focusedAfter?.subrole || null,
+          hasIdentifier: Boolean(focusedAfter?.identifier),
+          valueAvailable: typeof focusedAfter?.value === "string",
+        }));
+        console.log(`insertText: Paste verification: ${verification}`);
         return;
       }
 

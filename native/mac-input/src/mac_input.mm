@@ -242,6 +242,66 @@ Napi::Value GetWindowAppDetails(const Napi::CallbackInfo &info) {
   }
 }
 
+Napi::Value GetFocusedElementDetails(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  @autoreleasepool {
+    NSRunningApplication *frontApp =
+        [[NSWorkspace sharedWorkspace] frontmostApplication];
+    if (!frontApp) return env.Null();
+
+    AXUIElementRef appElem =
+        AXUIElementCreateApplication(frontApp.processIdentifier);
+    if (!appElem) return env.Null();
+
+    CFTypeRef focusedRef = nullptr;
+    AXError focusedError = AXUIElementCopyAttributeValue(
+        appElem, kAXFocusedUIElementAttribute, &focusedRef);
+    CFRelease(appElem);
+    if (focusedError != kAXErrorSuccess || !focusedRef) {
+      if (focusedRef) CFRelease(focusedRef);
+      return env.Null();
+    }
+
+    AXUIElementRef focusedElem = (AXUIElementRef)focusedRef;
+    Napi::Object result = Napi::Object::New(env);
+    NSString *appName = [frontApp localizedName] ?: @"";
+    result.Set("application", Napi::String::New(env, [appName UTF8String]));
+
+    auto copyStringAttribute = [&](CFStringRef attribute, const char *property) {
+      CFTypeRef valueRef = nullptr;
+      AXError error = AXUIElementCopyAttributeValue(
+          focusedElem, attribute, &valueRef);
+      if (error == kAXErrorSuccess && valueRef &&
+          CFGetTypeID(valueRef) == CFStringGetTypeID()) {
+        NSString *value = (__bridge NSString *)valueRef;
+        result.Set(property, Napi::String::New(env, [value UTF8String]));
+      } else {
+        result.Set(property, env.Null());
+      }
+      if (valueRef) CFRelease(valueRef);
+    };
+
+    copyStringAttribute(kAXRoleAttribute, "role");
+    copyStringAttribute(kAXSubroleAttribute, "subrole");
+    copyStringAttribute(kAXIdentifierAttribute, "identifier");
+
+    CFTypeRef fieldValueRef = nullptr;
+    AXError valueError = AXUIElementCopyAttributeValue(
+        focusedElem, kAXValueAttribute, &fieldValueRef);
+    if (valueError == kAXErrorSuccess && fieldValueRef &&
+        CFGetTypeID(fieldValueRef) == CFStringGetTypeID()) {
+      NSString *fieldValue = (__bridge NSString *)fieldValueRef;
+      result.Set("value", Napi::String::New(env, [fieldValue UTF8String]));
+    } else {
+      result.Set("value", env.Null());
+    }
+    if (fieldValueRef) CFRelease(fieldValueRef);
+
+    CFRelease(focusedRef);
+    return result;
+  }
+}
+
 Napi::Value GetSelectedText(const Napi::CallbackInfo &info) {
   Napi::Env env = info.Env();
   @autoreleasepool {
@@ -681,6 +741,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
               Napi::Function::New(env, InjectText));
   exports.Set(Napi::String::New(env, "getWindowAppDetails"),
               Napi::Function::New(env, GetWindowAppDetails));
+  exports.Set(Napi::String::New(env, "getFocusedElementDetails"),
+              Napi::Function::New(env, GetFocusedElementDetails));
   exports.Set(Napi::String::New(env, "getSelectedText"),
               Napi::Function::New(env, GetSelectedText));
   exports.Set(Napi::String::New(env, "registerPushToTalkHotkey"),

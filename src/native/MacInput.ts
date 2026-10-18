@@ -32,6 +32,13 @@ export type MacInputBinding = {
   checkPermissions?: () => boolean;
   checkPermissionsWithPrompt?: (shouldPrompt: boolean) => boolean;
   getWindowAppDetails?: () => string | null;
+  getFocusedElementDetails?: () => {
+    application: string;
+    role: string | null;
+    subrole: string | null;
+    identifier: string | null;
+    value: string | null;
+  } | null;
   getSelectedText?: () => {
     text: string;
     hasSelection: boolean;

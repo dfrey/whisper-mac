@@ -48,17 +48,9 @@ async function main() {
   console.log(`Copying ${SOURCE_PATH} to ${DEST_PATH}...`);
   run("cp", ["-R", SOURCE_PATH, DEST_PATH]);
 
-  // 5. Post-install cleanup (like in package.json)
-  console.log("Updating permissions and removing quarantine flags...");
+  // 5. Remove quarantine flags. Keep macOS privacy approvals across updates.
+  console.log("Removing quarantine flags...");
   run("xattr", ["-cr", DEST_PATH]);
-  
-  // Note: resetperms in package.json uses tccutil reset All com.whispermac.app
-  // We'll include it to ensure a fresh start
-  try {
-    run("tccutil", ["reset", "All", "com.whispermac.app"]);
-  } catch (e) {
-    console.warn("Could not reset TCC permissions (this is usually fine).");
-  }
 
   console.log("\nSuccessfully installed WhisperMac to /Applications!");
 }

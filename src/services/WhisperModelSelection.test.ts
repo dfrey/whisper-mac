@@ -30,7 +30,7 @@ function whisperFixture(directory: string) {
   const { WhisperCppTranscriptionPlugin } = load("../plugins/WhisperCppTranscriptionPlugin.ts", {
     fs, path,
     "./TranscriptionPlugin": { BaseTranscriptionPlugin: PluginBase },
-    "../helpers/getPrompt": { readPrompt: () => "" },
+    "../prompts/whisperPresets": { resolveWhisperPrompt: () => "", WHISPER_PROMPT_MODES: ["none", "predefined", "custom"] },
   });
   const plugin = Object.create(WhisperCppTranscriptionPlugin.prototype);
   Object.assign(plugin, {
@@ -43,27 +43,105 @@ function whisperFixture(directory: string) {
   return plugin;
 }
 
-test("downloaded-only switching preserves options and leaves state unchanged on failure", () => {
+test("downloaded-only switching preserves options and leaves state unchanged on failure", async () => {
   const directory = fs.mkdtempSync(path.join(tmpdir(), "whisper-model-test-"));
   try {
     fs.writeFileSync(path.join(directory, "ggml-small.bin"), "test weights");
     const plugin = whisperFixture(directory);
-    plugin.selectDownloadedModel("ggml-small.bin");
+    await plugin.selectDownloadedModel("ggml-small.bin");
     expect(plugin.getOptions()).toEqual({ model: "ggml-small.bin", language: "fr", threads: 6, prompt: "Keep me", useCoreML: false });
     expect(plugin.modelPath).toBe(path.join(directory, "ggml-small.bin"));
     for (const missing of ["ggml-medium.bin", "../unknown.bin"]) {
-      expect(() => plugin.selectDownloadedModel(missing)).toThrow();
+      await expect(plugin.selectDownloadedModel(missing)).rejects.toThrow();
       expect(plugin.options.model).toBe("ggml-small.bin");
       expect(plugin.modelPath).toBe(path.join(directory, "ggml-small.bin"));
     }
     fs.writeFileSync(path.join(directory, "ggml-base.bin"), "");
-    expect(() => plugin.selectDownloadedModel("ggml-base.bin")).toThrow();
+    await expect(plugin.selectDownloadedModel("ggml-base.bin")).rejects.toThrow();
     plugin.isCurrentlyTranscribing = true;
-    expect(() => plugin.selectDownloadedModel("ggml-small.bin")).toThrow();
+    await expect(plugin.selectDownloadedModel("ggml-small.bin")).rejects.toThrow();
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("language options follow model support and incompatible choices are rejected or normalized", () => {
+test("model switching downloads a matching Core ML encoder only when Core ML is enabled", async () => {
+  const directory = fs.mkdtempSync(path.join(tmpdir(), "whisper-coreml-switch-test-"));
+  try {
+    fs.writeFileSync(path.join(directory, "ggml-base.bin"), "base weights");
+    fs.writeFileSync(path.join(directory, "ggml-small.bin"), "small weights");
+    const plugin = whisperFixture(directory);
+    plugin.isAppleSilicon = true;
+    plugin.useCoreML = true;
+    plugin.setLoadingState = () => {};
+    const downloads: string[] = [];
+    plugin.downloadCoreMLModel = async (modelName: string) => {
+      downloads.push(modelName);
+      const encoderPath = path.join(directory, `${modelName.replace(/\.bin$/, "")}-encoder.mlmodelc`);
+      fs.mkdirSync(encoderPath, { recursive: true });
+      fs.writeFileSync(path.join(encoderPath, "model.bin"), "encoder weights");
+      return encoderPath;
+    };
+
+    await plugin.selectDownloadedModel("ggml-small.bin");
+    expect(downloads).toEqual(["ggml-small.bin"]);
+    expect(plugin.getOptions().model).toBe("ggml-small.bin");
+
+    plugin.useCoreML = false;
+    await plugin.selectDownloadedModel("ggml-base.bin");
+    expect(downloads).toEqual(["ggml-small.bin"]);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("model download requires the encoder only when Core ML is enabled", async () => {
+  const directory = fs.mkdtempSync(path.join(tmpdir(), "whisper-coreml-download-test-"));
+  try {
+    fs.writeFileSync(path.join(directory, "ggml-base.bin"), "base weights");
+    const plugin = whisperFixture(directory);
+    plugin.isAppleSilicon = true;
+    plugin.setLoadingState = () => {};
+    plugin.setDownloadProgress = () => {};
+    plugin.setError = () => {};
+    const encoderDownloads: string[] = [];
+    plugin.downloadCoreMLModel = async (modelName: string) => {
+      encoderDownloads.push(modelName);
+      return null;
+    };
+
+    plugin.useCoreML = false;
+    await plugin.downloadModel("ggml-base.bin");
+    expect(encoderDownloads).toEqual([]);
+
+    plugin.useCoreML = true;
+    await expect(plugin.downloadModel("ggml-base.bin")).rejects.toThrow("encoder");
+    expect(encoderDownloads).toEqual(["ggml-base.bin"]);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("settings model changes ensure the matching Core ML encoder before switching", async () => {
+  const directory = fs.mkdtempSync(path.join(tmpdir(), "whisper-coreml-settings-test-"));
+  try {
+    fs.writeFileSync(path.join(directory, "ggml-base.bin"), "base weights");
+    fs.writeFileSync(path.join(directory, "ggml-small.bin"), "small weights");
+    const plugin = whisperFixture(directory);
+    plugin.isAppleSilicon = true;
+    plugin.useCoreML = true;
+    plugin.setLoadingState = () => {};
+    plugin.setError = () => {};
+    const downloads: string[] = [];
+    plugin.downloadCoreMLModel = async (modelName: string) => {
+      downloads.push(modelName);
+      const encoderPath = path.join(directory, `${modelName.replace(/\.bin$/, "")}-encoder.mlmodelc`);
+      fs.mkdirSync(encoderPath, { recursive: true });
+      fs.writeFileSync(path.join(encoderPath, "model.bin"), "encoder weights");
+      return encoderPath;
+    };
+
+    await plugin.updateOptions({ ...plugin.getOptions(), model: "ggml-small.bin", useCoreML: true });
+    expect(downloads).toEqual(["ggml-small.bin"]);
+    expect(plugin.getOptions().model).toBe("ggml-small.bin");
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("language options follow model support and incompatible choices are rejected or normalized", async () => {
   const directory = fs.mkdtempSync(path.join(tmpdir(), "whisper-language-test-"));
   try {
     fs.writeFileSync(path.join(directory, "ggml-base.en.bin"), "english weights");
@@ -79,7 +157,7 @@ test("language options follow model support and incompatible choices are rejecte
     expect(() => plugin.selectLanguage("fr")).not.toThrow();
     plugin.selectLanguage("it");
     expect(() => plugin.selectLanguage("ja")).not.toThrow();
-    plugin.selectDownloadedModel("ggml-base.en.bin");
+    await plugin.selectDownloadedModel("ggml-base.en.bin");
     expect(plugin.getOptions()).toMatchObject({ model: "ggml-base.en.bin", language: "en" });
     expect(() => plugin.selectLanguage("it")).toThrow("not supported");
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
@@ -122,7 +200,7 @@ test("session model survives plugin reactivation without changing saved settings
   const languageChanges: string[] = [];
   manager.on("whisper-model-changed", (model: string) => changes.push(model));
   manager.on("whisper-language-changed", (language: string) => languageChanges.push(language));
-  manager.setSessionWhisperModel("ggml-small.bin");
+  await manager.setSessionWhisperModel("ggml-small.bin");
   expect(manager.getSessionWhisperModel()).toBe("ggml-small.bin");
   expect(runtimeConfig["whisper-cpp"]).toEqual({ model: "ggml-small.bin", language: "it" });
   expect(saved["whisper-cpp"].model).toBe("ggml-base.bin");
@@ -136,7 +214,7 @@ test("session model survives plugin reactivation without changing saved settings
   await manager.setActivePlugin("whisper-cpp");
   expect(options).toEqual({ model: "ggml-small.bin", language: "fr" });
   busy = true;
-  expect(() => manager.setSessionWhisperModel("ggml-medium.bin")).toThrow();
+  await expect(manager.setSessionWhisperModel("ggml-medium.bin")).rejects.toThrow();
   expect(() => manager.setSessionWhisperLanguage("en")).toThrow();
   expect(changes).toHaveLength(1);
 });
@@ -198,6 +276,67 @@ test("tray models come from schema, filter downloads, show missing selection, an
   expect(tray.generateWhisperModelSubmenu().submenu[0].enabled).toBe(false);
   active = "yap";
   expect(tray.generateWhisperModelSubmenu()).toBeNull();
+});
+
+test("tray disables Start Dictation and shows model preparation while the plugin loads", async () => {
+  let menuTemplate: any[] = [];
+  const { TrayService } = load("./TrayService.ts", {
+    path,
+    electron: {
+      Menu: { buildFromTemplate: (template: any[]) => { menuTemplate = template; return template; } },
+    },
+    "../core/AppStore": { appStore: { select: (fn: any) => fn({ app: { status: "idle" } }) } },
+  });
+  const tray = Object.create(TrayService.prototype);
+  Object.assign(tray, {
+    tray: { setToolTip() {} },
+    menuRevision: 0,
+    pluginManager: {
+      getActivePlugin: () => ({ getState: () => ({ isLoading: true, loadingMessage: "Downloading Core ML encoder for Large v3..." }) }),
+      getActivePluginName: () => "yap",
+    },
+    settingsManager: { get: () => ({}) },
+    generatePluginSubmenu: async () => [],
+    generateWhisperModelSubmenu: () => null,
+    generateWhisperLanguageSubmenu: () => null,
+  });
+
+  await tray.updateTrayMenu("idle");
+
+  expect(menuTemplate[0]).toMatchObject({
+    label: "Downloading Core ML encoder for Large v3... — please wait",
+    enabled: false,
+  });
+});
+
+test("tray Dictation History opens Settings directly to the history section", async () => {
+  let menuTemplate: any[] = [];
+  let openedSection: string | undefined;
+  const { TrayService } = load("./TrayService.ts", {
+    path,
+    electron: {
+      Menu: { buildFromTemplate: (template: any[]) => { menuTemplate = template; return template; } },
+    },
+    "../core/AppStore": { appStore: { select: (fn: any) => fn({ app: { status: "idle" } }) } },
+  });
+  const tray = Object.create(TrayService.prototype);
+  Object.assign(tray, {
+    tray: { setToolTip() {} },
+    menuRevision: 0,
+    pluginManager: { getActivePlugin: () => null, getActivePluginName: () => null },
+    settingsManager: { get: () => ({}) },
+    onShowSettings: (sectionId?: string) => { openedSection = sectionId; },
+    generatePluginSubmenu: async () => [],
+    generateWhisperModelSubmenu: () => null,
+    generateWhisperLanguageSubmenu: () => null,
+  });
+
+  await tray.updateTrayMenu("idle");
+
+  const historyItem = menuTemplate.find((item) => item.label === "Dictation History");
+  expect(historyItem).toBeDefined();
+  historyItem.click();
+  expect(openedSection).toBe("history");
 });
 
 test("tray language submenu uses the selected model's schema-supported languages", () => {

@@ -182,6 +182,16 @@ export class DictationFlowManager {
   async startDictation(): Promise<void> {
     if (this.state !== "idle") return;
 
+    const activePlugin = this.transcriptionPluginManager.getActivePlugin();
+    const pluginState = activePlugin?.getState();
+    if (pluginState?.isLoading) {
+      const detail = pluginState.loadingMessage || "The transcription model is being prepared.";
+      const message = `${detail} Please wait before starting dictation.`;
+      console.info(`[Dictation] Start ignored while plugin is loading: ${detail}`);
+      await this.trayService?.notifyDictationBlockedByModelLoading(message);
+      return;
+    }
+
     const sessionId = `dictation-${Date.now()}`;
     appStore.setDictationState("recording", sessionId);
     promiseManager.start(`dictation:init:${sessionId}`);
@@ -393,7 +403,7 @@ export class DictationFlowManager {
       if (sessionId !== this.currentSessionId) return;
       if (transformResult.success) {
         console.log(
-          `Successfully transformed and injected ${transformResult.segmentsProcessed} segments`,
+          `Text injection routine completed for ${transformResult.segmentsProcessed} segments`,
         );
         // Play transform complete sound if transformation was actually performed
         if (!skipTransformation && !skipAllTransforms) {

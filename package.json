@@ -28,7 +28,7 @@
     "build:mac:arm64": "bun run build && bun run strip:release && electron-builder --arm64 --publish=never",
     "build:mac:x64": "bun run build && bun run strip:release && electron-builder --x64 --publish=never",
     "install:app": "bun scripts/install-app.ts",
-    "build:dev": "rm -rf /Applications/WhisperMac.app && bun run build:mac && bun run removequarantine && bun run resetperms && rs release/mac-arm64/WhisperMac.app /Applications && osascript -e 'tell application \"WhisperMac\" to activate' && tail -f ~/Library/Logs/whispermac/main.log",
+    "build:dev": "rm -rf /Applications/WhisperMac.app && bun run build:mac && bun run removequarantine && rs release/mac-arm64/WhisperMac.app /Applications && osascript -e 'tell application \"WhisperMac\" to activate' && tail -f ~/Library/Logs/whispermac/main.log",
     "pack:prod": "NODE_ENV=production bun install && electron-builder --dir",
     "start:prod": "rm -rf release && rm -rf /Applications/WhisperMac.app && bun run killothers && bun run build:mac && rs release/mac-arm64/WhisperMac.app /Applications && osascript -e 'tell application \"WhisperMac\" to activate' && tail -f ~/Library/Logs/whispermac/main.log",
     "build:cli": "bun build ./src/cli/index.ts --compile --outfile bin/whisper-mac-cli",

@@ -199,6 +199,7 @@ export default {
 
       window.electronAPI.onDictationStopRecording(() => {
         isRecording.value = false;
+        isSpeaking.value = false;
         currentStatus.value = "processing";
       });
 

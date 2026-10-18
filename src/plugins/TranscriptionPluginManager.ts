@@ -34,7 +34,7 @@ export class TranscriptionPluginManager extends EventEmitter {
     return this.sessionWhisperLanguage;
   }
 
-  setSessionWhisperModel(modelName: string): void {
+  async setSessionWhisperModel(modelName: string): Promise<void> {
     if (appStore.select((s) =>
       s.dictation.state !== "idle" ||
       s.app.status !== "idle"
@@ -44,7 +44,7 @@ export class TranscriptionPluginManager extends EventEmitter {
     const plugin = this.getPlugin("whisper-cpp") as WhisperCppTranscriptionPlugin | null;
     if (!plugin) throw new Error("Whisper.cpp is not registered");
     if (plugin.isWarmingUp()) throw new Error("Wait for Whisper warm-up to finish before switching models.");
-    plugin.selectDownloadedModel(modelName);
+    await plugin.selectDownloadedModel(modelName);
     this.rememberSessionWhisperModel();
   }
 

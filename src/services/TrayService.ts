@@ -33,7 +33,7 @@ export class TrayService {
     private readonly dockIconRelPath: string,
     private readonly getStatusMessage: (s: SetupStatus) => string,
     private readonly onLeftClick: () => void,
-    private readonly onShowSettings: () => void,
+    private readonly onShowSettings: (sectionId?: string) => void,
     private readonly pluginManager: TranscriptionPluginManager,
     private readonly notificationService: NotificationService,
     private readonly settingsManager: SettingsManager,
@@ -44,6 +44,10 @@ export class TrayService {
 
   setRecordingNotesCallback(cb: () => void): void {
     this.onOpenRecordingNotes = cb;
+  }
+
+  async notifyDictationBlockedByModelLoading(message: string): Promise<void> {
+    await this.notificationService.sendSimpleNotification(message);
   }
 
   createTray() {
@@ -147,7 +151,7 @@ export class TrayService {
   private async selectWhisperModel(modelName: string): Promise<void> {
     try {
       if (!this.canSwitchWhisperModel()) throw new Error("Wait until Whisper is idle before switching models.");
-      this.pluginManager.setSessionWhisperModel(modelName);
+      await this.pluginManager.setSessionWhisperModel(modelName);
     } catch (error) {
       await this.notificationService.sendErrorNotification(
         error instanceof Error ? error.message : String(error),
@@ -320,15 +324,24 @@ export class TrayService {
       const hotkeySettings =
         (this.settingsManager.get("hotkeys") as Record<string, string>) || {};
       const startStopHotkey = hotkeySettings.startStopDictation || "Control+D";
+      const activePluginState = this.pluginManager.getActivePlugin()?.getState();
+      const isPluginLoading = !!activePluginState?.isLoading;
 
       const menuItems: Electron.MenuItemConstructorOptions[] = [
         {
-          label: "Start Dictation",
+          label: isPluginLoading
+            ? `${activePluginState?.loadingMessage || "Preparing transcription model"} — please wait`
+            : "Start Dictation",
+          enabled: !isPluginLoading,
           click: () => this.onLeftClick(),
           accelerator: startStopHotkey,
         },
         { type: "separator" },
         { label: "Settings", click: () => this.onShowSettings() },
+        {
+          label: "Dictation History",
+          click: () => this.onShowSettings("history"),
+        },
       ];
 
       if (this.onOpenRecordingNotes) {

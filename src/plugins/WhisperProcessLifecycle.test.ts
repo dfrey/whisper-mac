@@ -10,6 +10,13 @@ function fixture() {
   const exports: any = {};
   const dependencies: any = {
     "./TranscriptionPlugin": { BaseTranscriptionPlugin: EventEmitter },
+    "../prompts/whisperPresets": {
+      resolveWhisperPrompt: (options: any) => {
+        if (options.promptMode === "predefined") return options.language === "fr" ? "French preset" : "English preset";
+        return options.promptMode === "custom" ? options.prompt?.trim() || "" : "";
+      },
+      WHISPER_PROMPT_MODES: ["none", "predefined", "custom"],
+    },
     child_process: { spawn: (binary: string, args: string[]) => {
       const child: any = new EventEmitter();
       Object.assign(child, { binary, args, stdout: new EventEmitter(), stderr: new EventEmitter(),
@@ -27,7 +34,7 @@ function fixture() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText, {
     exports, require: (name: string) => dependencies[name] || {}, AbortController,
-    console: { log() {}, warn() {}, error() {} },
+    console: { log() {}, info() {}, warn() {}, error() {} },
     clearInterval(id: object) { timers.delete(id); },
     setTimeout(callback: () => void, delay: number) { const id = {}; timers.set(id, { callback, delay }); return id; },
     clearTimeout(id: object) { timers.delete(id); },
@@ -104,6 +111,85 @@ test("native failures reject instead of publishing failure text as a transcripti
   expect(await rejected).toContain("Whisper.cpp failed");
   expect(updates.length).toBe(1);
   expect(plugin.isCurrentlyTranscribing).toBe(false);
+});
+
+test("Whisper prompt mode controls whether no, predefined, or custom context is passed", async () => {
+  const { plugin, children } = fixture();
+  plugin.options = { language: "fr", promptMode: "none", prompt: "legacy English prompt" };
+  const noPrompt = plugin.transcribeWithWhisperCpp("no-prompt.wav");
+  await tick();
+  expect(children[0].args).not.toContain("--prompt");
+  children[0].close();
+  await noPrompt;
+
+  plugin.options = { language: "fr", promptMode: "predefined", prompt: "ignored custom text" };
+  const predefined = plugin.transcribeWithWhisperCpp("predefined.wav");
+  await tick();
+  expect(children[1].args).toContain("French preset");
+  expect(children[1].args).not.toContain("ignored custom text");
+  children[1].close();
+  await predefined;
+
+  plugin.options = { language: "fr", promptMode: "custom", prompt: "  mon contexte  " };
+  const custom = plugin.transcribeWithWhisperCpp("custom.wav");
+  await tick();
+  expect(children[2].args).toContain("mon contexte");
+  children[2].close();
+  await custom;
+});
+
+test("Settings exposes the three prompt modes and only shows the custom field when selected", () => {
+  const { plugin } = fixture();
+  const schema = plugin.getSchema();
+  const promptMode = schema.find((option: any) => option.key === "promptMode");
+  const customPrompt = schema.find((option: any) => option.key === "prompt");
+
+  expect(promptMode.default).toBe("none");
+  expect(promptMode.options.map((option: any) => option.value)).toEqual([
+    "none",
+    "predefined",
+    "custom",
+  ]);
+  expect(customPrompt).toMatchObject({
+    type: "textarea",
+    default: "",
+    dependsOn: { key: "promptMode", value: "custom" },
+  });
+});
+
+test("first Core ML initialization gets twenty minutes and shows a dictation status message", async () => {
+  const { plugin, children, timers } = fixture();
+  plugin.useCoreML = true;
+  plugin.coreMLInitializedModels = new Set();
+  const updates: any[] = [];
+  plugin.setTranscriptionCallback((update: any) => updates.push(update));
+
+  const first = plugin.transcribeWithWhisperCpp("first.wav");
+  await tick();
+  expect([...timers.values()].some((timer) => timer.delay === 180000)).toBe(true);
+
+  children[0].stderr.emit(
+    "data",
+    "whisper_init_state: first run on a device may take a while ...",
+  );
+  expect([...timers.values()].some((timer) => timer.delay >= 1_199_000)).toBe(true);
+  expect(updates.at(-1).segments[0].text).toBe(
+    "Initialization in progress. Please wait.",
+  );
+
+  children[0].close();
+  expect(await first).toBe("spoken text");
+
+  const second = plugin.transcribeWithWhisperCpp("second.wav");
+  await tick();
+  children[1].stderr.emit(
+    "data",
+    "whisper_init_state: first run on a device may take a while ...",
+  );
+  expect([...timers.values()].some((timer) => timer.delay === 180000)).toBe(true);
+  expect([...timers.values()].some((timer) => timer.delay >= 599000)).toBe(false);
+  children[1].close();
+  expect(await second).toBe("spoken text");
 });
 
 

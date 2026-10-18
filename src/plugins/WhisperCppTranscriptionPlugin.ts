@@ -23,7 +23,7 @@ import {
   PluginSchemaItem,
   PluginUIFunctions,
 } from "./TranscriptionPlugin";
-import { readPrompt } from "../helpers/getPrompt";
+import { resolveWhisperPrompt, WHISPER_PROMPT_MODES } from "../prompts/whisperPresets";
 
 /**
  * Whisper.cpp transcription plugin
@@ -50,7 +50,10 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
   private isCurrentlyTranscribing = false;
   private useCoreML = false;
   private static readonly TRANSCRIPTION_TIMEOUT_MS = 180_000;
-  private static readonly WARMUP_TIMEOUT_MS = 600_000;
+  private static readonly EXTENDED_TRANSCRIPTION_TIMEOUT_MS = 1_200_000;
+  private static readonly COREML_FIRST_RUN_MESSAGE =
+    "first run on a device may take a while";
+  private readonly coreMLInitializedModels = new Set<string>();
   private whisperProcessQueue: Promise<void> = Promise.resolve();
   private workController = new AbortController();
   private warmupController: AbortController | null = null;
@@ -462,8 +465,8 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
     const localZipPath = join(this.config.getModelsDir(), coreMLZipName);
     const localModelPath = join(this.config.getModelsDir(), coreMLModelName);
 
-    // Check if already exists
-    if (existsSync(localModelPath)) {
+    // A partially extracted .mlmodelc directory is not usable by whisper.cpp.
+    if (this.isCompiledCoreMLModelAvailable(localModelPath)) {
       console.log(`Core ML model ${coreMLModelName} already exists`);
       return localModelPath;
     }
@@ -478,6 +481,10 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
 
       // Clean up zip file
       unlinkSync(localZipPath);
+
+      if (!this.isCompiledCoreMLModelAvailable(localModelPath)) {
+        throw new Error(`Downloaded Core ML encoder is missing or incomplete: ${coreMLModelName}`);
+      }
 
       console.log(`Core ML model ${coreMLModelName} downloaded successfully`);
       return localModelPath;
@@ -554,7 +561,39 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
     const coreMLModelName = `${baseModelName}-encoder.mlmodelc`;
     const coreMLModelPath = join(this.config.getModelsDir(), coreMLModelName);
 
-    return existsSync(coreMLModelPath) ? coreMLModelPath : null;
+    return this.isCompiledCoreMLModelAvailable(coreMLModelPath)
+      ? coreMLModelPath
+      : null;
+  }
+
+  private isCompiledCoreMLModelAvailable(modelPath: string): boolean {
+    try {
+      return statSync(modelPath).isDirectory() && readdirSync(modelPath).length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Ensure the selected model's Core ML encoder exists when Core ML is active. */
+  private async ensureCoreMLEncoder(
+    modelName: string,
+    uiFunctions?: PluginUIFunctions,
+  ): Promise<void> {
+    if (!this.isAppleSilicon || !this.useCoreML) return;
+    if (this.getCoreMLModelPath(modelName)) return;
+
+    const message = `Downloading Core ML encoder for ${modelName}...`;
+    this.setLoadingState(true, message);
+    uiFunctions?.showProgress(message, 0);
+    try {
+      const encoderPath = await this.downloadCoreMLModel(modelName);
+      if (!encoderPath || !this.isCompiledCoreMLModelAvailable(encoderPath)) {
+        throw new Error(`Core ML encoder for ${modelName} is unavailable`);
+      }
+    } finally {
+      this.setLoadingState(false);
+      uiFunctions?.hideProgress();
+    }
   }
 
 
@@ -592,8 +631,9 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         "--output-txt",
       ];
 
-      // Add whisper prompt
-      const whisperPrompt = options.prompt;
+      // Whisper's --prompt is decoder context, not an instruction-following
+      // prompt. Select a target-language preset or custom context explicitly.
+      const whisperPrompt = resolveWhisperPrompt(options);
       if (whisperPrompt && whisperPrompt.trim()) {
         args.push("--prompt", whisperPrompt.trim());
       }
@@ -618,23 +658,13 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
 
       let stdout = "";
       let stderr = "";
-
-      whisperProcess.stdout?.on("data", (data) => {
-        stdout += data.toString();
-      });
-
-      whisperProcess.stderr?.on("data", (data) => {
-        stderr += data.toString();
-      });
-
-
-
-      // Set timeout to prevent hanging
-      const timeoutSeconds = Math.round(timeoutMs / 1000);
       let timedOut = false;
 
       let processError: Error | null = null;
       let forceKillTimeout: NodeJS.Timeout | null = null;
+      let timeout: NodeJS.Timeout | null = null;
+      let activeTimeoutMs = timeoutMs;
+      const processStartedAt = Date.now();
 
       function isChildRunning() {
         return (
@@ -654,16 +684,71 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         }
       };
       signal.addEventListener("abort", terminate, { once: true });
-      const timeout = setTimeout(() => {
+
+      const onTimeout = () => {
         if (isChildRunning()) {
           timedOut = true;
+          const timeoutSeconds = Math.round(activeTimeoutMs / 1000);
           console.error(`Whisper.cpp transcription timeout after ${timeoutSeconds} seconds`);
           terminate();
         }
-      }, timeoutMs);
+      };
+      const scheduleTimeout = () => {
+        if (timeout !== null) clearTimeout(timeout);
+        const remainingMs = Math.max(
+          0,
+          activeTimeoutMs - (Date.now() - processStartedAt),
+        );
+        timeout = setTimeout(onTimeout, remainingMs);
+      };
+      scheduleTimeout();
+
+      whisperProcess.stdout?.on("data", (data) => {
+        stdout += data.toString();
+      });
+
+      let initializationMessageShown = false;
+      whisperProcess.stderr?.on("data", (data) => {
+        stderr += data.toString();
+
+        const isFirstCoreMLRunForModel =
+          this.useCoreML && !this.coreMLInitializedModels.has(modelPath);
+        if (
+          isFirstCoreMLRunForModel &&
+          stderr.includes(WhisperCppTranscriptionPlugin.COREML_FIRST_RUN_MESSAGE) &&
+          activeTimeoutMs < WhisperCppTranscriptionPlugin.EXTENDED_TRANSCRIPTION_TIMEOUT_MS
+        ) {
+          activeTimeoutMs = WhisperCppTranscriptionPlugin.EXTENDED_TRANSCRIPTION_TIMEOUT_MS;
+          scheduleTimeout();
+          console.info(
+            `Extending Whisper.cpp timeout to ${Math.round(activeTimeoutMs / 1000)} seconds for first Core ML initialization of ${modelPath}`,
+          );
+        }
+
+        if (
+          isFirstCoreMLRunForModel &&
+          !initializationMessageShown &&
+          stderr.includes(WhisperCppTranscriptionPlugin.COREML_FIRST_RUN_MESSAGE) &&
+          !signal.aborted &&
+          this.onTranscriptionCallback
+        ) {
+          initializationMessageShown = true;
+          const statusSegment: InProgressSegment = {
+            id: uuidv4(),
+            type: "inprogress",
+            text: "Initialization in progress. Please wait.",
+            timestamp: Date.now(),
+          };
+          this.currentSegments = [statusSegment];
+          this.onTranscriptionCallback({
+            segments: [...this.currentSegments],
+            sessionUid: this.sessionUid,
+          });
+        }
+      });
 
       const clearAll = () => {
-        clearTimeout(timeout);
+        if (timeout !== null) clearTimeout(timeout);
         signal.removeEventListener("abort", terminate);
 
         if (forceKillTimeout !== null) {
@@ -677,6 +762,26 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
           return;
         }
         if (timedOut) {
+          const timeoutSeconds = Math.round(activeTimeoutMs / 1000);
+          const maxDiagnosticChars = 16_384;
+          const formatOutputTail = (label: string, output: string) => {
+            const trimmedOutput = output.trim();
+            if (!trimmedOutput) return `${label}: (no output captured)`;
+
+            const truncated = trimmedOutput.length > maxDiagnosticChars;
+            const tail = truncated
+              ? trimmedOutput.slice(-maxDiagnosticChars)
+              : trimmedOutput;
+            const omittedChars = trimmedOutput.length - tail.length;
+            return `${label} (${trimmedOutput.length} chars${truncated ? `; omitted first ${omittedChars}` : ""}):\n${tail}`;
+          };
+
+          // Whisper writes its useful initialization and inference diagnostics
+          // to stderr. Keep a bounded tail so a hung process is diagnosable
+          // without dumping arbitrarily large output into the application log.
+          console.error(
+            `Whisper.cpp timed-out process output:\n${formatOutputTail("stdout", stdout)}\n${formatOutputTail("stderr", stderr)}`,
+          );
           reject(new Error(`Whisper.cpp transcription timeout after ${timeoutSeconds} seconds`));
           return;
         }
@@ -687,6 +792,9 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         }
 
         if (code === 0) {
+          if (this.useCoreML) {
+            this.coreMLInitializedModels.add(modelPath);
+          }
           const txtOutputPath = audioPath.replace(/\.[^/.]+$/, ".txt");
 
           try {
@@ -868,12 +976,28 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         category: "advanced",
       },
       {
-        key: "prompt",
-        type: "string",
-        label: "Transcription Prompt",
-        description: "Custom prompt to guide the transcription (optional)",
-        default: readPrompt("whisper"),
+        key: "promptMode",
+        type: "select",
+        label: "Whisper Prompt",
+        description:
+          "Choose no prompt, a built-in prompt in the selected transcription language, or your own prompt. Auto-detect uses no built-in prompt.",
+        default: "none",
         category: "advanced",
+        options: [
+          { value: "none", label: "No prompt" },
+          { value: "predefined", label: "Predefined prompt for selected language" },
+          { value: "custom", label: "Custom prompt" },
+        ],
+      },
+      {
+        key: "prompt",
+        type: "textarea",
+        label: "Custom Transcription Prompt",
+        description:
+          "Optional text context sent to Whisper. Use the selected language; this is context, not an instruction for Whisper to follow.",
+        default: "",
+        category: "advanced",
+        dependsOn: { key: "promptMode", value: "custom" },
       },
       {
         key: "runOnAll",
@@ -951,7 +1075,14 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
       errors.push("Apple Metal acceleration must be true or false");
     }
 
-    // Validate prompt option - no specific validation needed, just check it's a string
+    if (
+      options.promptMode !== undefined &&
+      !WHISPER_PROMPT_MODES.includes(options.promptMode)
+    ) {
+      errors.push("Whisper prompt mode must be none, predefined, or custom");
+    }
+
+    // Custom prompt content is passed only when custom mode is selected.
     if (options.prompt !== undefined && typeof options.prompt !== "string") {
       errors.push("Prompt must be a string");
     }
@@ -1001,6 +1132,11 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         this.setError(error);
         throw new Error(error);
       }
+
+      // The Core ML-enabled binary requires an encoder matching this exact
+      // Whisper model. Ensure it before activation so inference does not fail
+      // later inside whisper_init_state.
+      await this.ensureCoreMLEncoder(modelName, uiFunctions);
 
       // Update the model path with the correct model
       this.modelPath = modelPath;
@@ -1218,7 +1354,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
   }
 
   /** Switch only to an existing local model, without downloads or other option changes. */
-  selectDownloadedModel(modelName: string): void {
+  async selectDownloadedModel(modelName: string): Promise<void> {
     const models = this.getSchema().find((item) => item.key === "model")?.options || [];
     if (!models.some((model) => model.value === modelName)) {
       throw new Error(`Unknown Whisper model: ${modelName}`);
@@ -1231,6 +1367,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
     if (!stats?.isFile() || stats.size === 0) {
       throw new Error(`Model ${modelName} is not downloaded. Download it in Settings first.`);
     }
+    await this.ensureCoreMLEncoder(modelName);
     const supportedLanguages = this.getLanguageOptionsForModel(modelName);
     const currentLanguage = this.options.language || "auto";
     const nextLanguage = supportedLanguages.some((option) => option.value === currentLanguage)
@@ -1313,12 +1450,19 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
           }
         } catch (error) {
           const errorMsg = `Failed to download Core ML model: ${error}`;
+          // updateOptions() stages incoming options before processing them. If
+          // the encoder cannot be prepared, roll back the runtime setting so
+          // the app does not report Core ML as enabled without its asset.
+          this.useCoreML = false;
+          this.options.useCoreML = false;
+          this.resolvedBinaryPath = this.getBinaryPath();
           this.setError(errorMsg);
           this.setLoadingState(false);
           if (uiFunctions) {
             uiFunctions.showError(errorMsg);
             uiFunctions.hideProgress();
           }
+          throw new Error(errorMsg);
         }
       } else {
         if (uiFunctions) {
@@ -1368,6 +1512,8 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
 
           await this.downloadModel(options.model, uiFunctions);
 
+          await this.ensureCoreMLEncoder(options.model, uiFunctions);
+
           if (existsSync(modelPath)) {
             this.modelPath = modelPath;
             this.setLoadingState(false);
@@ -1381,6 +1527,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
             throw new Error(`Failed to download model ${options.model}`);
           }
         } else {
+          await this.ensureCoreMLEncoder(options.model, uiFunctions);
           this.modelPath = modelPath;
           this.setLoadingState(false);
           if (uiFunctions) {
@@ -1451,7 +1598,7 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
       tempAudioPath = await this.saveAudioAsWav(dummy);
 
       try {
-        await this.transcribeWithWhisperCpp(tempAudioPath, WhisperCppTranscriptionPlugin.WARMUP_TIMEOUT_MS, controller.signal);
+        await this.transcribeWithWhisperCpp(tempAudioPath, WhisperCppTranscriptionPlugin.EXTENDED_TRANSCRIPTION_TIMEOUT_MS, controller.signal);
       } catch (e) {
         if (!controller.signal.aborted) {
           this.warmupFailedModel = modelPath;
@@ -1596,8 +1743,9 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
         }
       }
 
-      // If on Apple Silicon, also download Core ML model
-      if (this.isAppleSilicon) {
+      // Download the companion encoder only when the Core ML binary is active.
+      // The regular whisper-cli build can still use Metal without this asset.
+      if (this.isAppleSilicon && this.useCoreML) {
         if (uiFunctions) {
           uiFunctions.showProgress(
             `Downloading Core ML model for ${modelName}...`,
@@ -1616,22 +1764,19 @@ export class WhisperCppTranscriptionPlugin extends BaseTranscriptionPlugin {
               );
             }
           } else {
-            console.warn(`Failed to download Core ML model for ${modelName}`);
-            if (uiFunctions) {
-              uiFunctions.showProgress(
-                `Core ML model download failed, continuing with regular model`,
-                90,
-              );
-            }
+            throw new Error(`Core ML encoder for ${modelName} is unavailable`);
           }
         } catch (error) {
           console.warn(`Core ML model download error: ${error}`);
           if (uiFunctions) {
             uiFunctions.showProgress(
-              `Core ML model download failed, continuing with regular model`,
+              `Core ML encoder download failed`,
               90,
             );
           }
+          // Do not mark a Core ML-enabled model download as successful without
+          // the matching encoder. The non-Core-ML binary does not need it.
+          throw error;
         }
       }
 

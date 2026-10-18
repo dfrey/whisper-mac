@@ -11,7 +11,7 @@ function fixture() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText, {
     exports, require: (name: string) => name === "./AppStore" ? { appStore } : name === "./PromiseManager" ? { promiseManager: { start() {}, resolve() {} } } : {},
-    console: { log() {}, error() {} }, Date, setTimeout, clearTimeout,
+    console: { log() {}, info() {}, error() {} }, Date, setTimeout, clearTimeout,
   });
   const flow = Object.create(exports.DictationFlowManager.prototype);
   const errors: any[] = [];
@@ -40,6 +40,29 @@ test("unfinished native work reports an error instead of injecting empty output"
   expect(errors.length).toBe(1);
   expect(errors[0].description).toContain("timed out");
   expect(wasInjected()).toBe(false);
+});
+
+test("dictation cannot start while the transcription plugin is loading", async () => {
+  const { flow, state } = fixture();
+  state.dictation.state = "idle";
+  const notifications: string[] = [];
+  Object.assign(flow, {
+    trayService: {
+      notifyDictationBlockedByModelLoading: async (message: string) => {
+        notifications.push(message);
+      },
+    },
+  });
+  flow.transcriptionPluginManager.getActivePlugin = () => ({
+    getState: () => ({ isLoading: true, loadingMessage: "Downloading Core ML encoder for Large v3..." }),
+  });
+
+  await flow.startDictation();
+
+  expect(state.dictation.state).toBe("idle");
+  expect(notifications).toEqual([
+    "Downloading Core ML encoder for Large v3... Please wait before starting dictation.",
+  ]);
 });
 
 test("native transcription failures reach the user before empty-result cancellation", async () => {
@@ -92,6 +115,7 @@ test("dictation displays warm-up and waits before starting the microphone", asyn
   });
   flow.transcriptionPluginManager.willBufferNextSession = () => false;
   flow.transcriptionPluginManager.getActivePlugin = () => ({
+    getState: () => ({ isLoading: false }),
     getOptions: () => ({ model: "ggml-large-v3.bin" }),
     getSchema: () => [{ key: "model", options: [{ value: "ggml-large-v3.bin", label: "Large v3" }] }],
     isWarmingUp: () => true,
