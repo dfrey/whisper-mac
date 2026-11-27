@@ -6,6 +6,7 @@ import { HistoryService } from "../services/HistoryService";
 
 export interface ShortcutActions {
   onToggleRecording: () => void;
+  onToggleRecordingInLanguage: (language: string) => void;
   onFinishDictationRaw: () => void;
   onCancelDictation: () => void;
   onInjectLastResult: () => void;
@@ -66,6 +67,21 @@ export class ShortcutManager {
         key: hotkeys.startStopDictation || "Control+D",
         handler: actions.onToggleRecording,
         description: "Start/Stop Dictation",
+      },
+      {
+        key: hotkeys.startStopDictationEnglish || "Control+Alt+1",
+        handler: () => actions.onToggleRecordingInLanguage("en"),
+        description: "Start/Stop Dictation in English",
+      },
+      {
+        key: hotkeys.startStopDictationFrench || "Control+Alt+2",
+        handler: () => actions.onToggleRecordingInLanguage("fr"),
+        description: "Start/Stop Dictation in French",
+      },
+      {
+        key: hotkeys.startStopDictationItalian || "Control+Alt+3",
+        handler: () => actions.onToggleRecordingInLanguage("it"),
+        description: "Start/Stop Dictation in Italian",
       },
       {
         key: hotkeys.pasteRawDictation || "Control+Shift+D",

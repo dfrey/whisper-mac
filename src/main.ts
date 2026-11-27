@@ -512,6 +512,8 @@ class WhisperMacApp {
 
     const actions: ShortcutActions = {
       onToggleRecording: () => this.handleShortcutPress(),
+      onToggleRecordingInLanguage: (language) =>
+        this.handleLanguageShortcutPress(language),
       onFinishDictationRaw: () =>
         this.handleShortcutPress({ skipTransformation: true }),
       onCancelDictation: () => this.shortcutManager.cancelDictation(),
@@ -523,6 +525,48 @@ class WhisperMacApp {
 
     this.shortcutManager.registerShortcuts(hotkeySettings, actions);
 
+  }
+
+  private handleLanguageShortcutPress(language: string): void {
+    // A language shortcut also acts as the stop shortcut while recording, but
+    // must not change the language of the dictation that is already underway.
+    if (this.dictationFlowManager.isRecording()) {
+      this.handleShortcutPress();
+      return;
+    }
+
+    const languageLabels: Record<string, string> = {
+      en: "English",
+      fr: "French",
+      it: "Italian",
+    };
+    const languageLabel = languageLabels[language] || language;
+    const notify = (message: string) => {
+      void this.notificationService.sendNotification({
+        title: "Language Shortcut Unavailable",
+        message,
+      });
+    };
+
+    if (!this.appStateManager.isIdle()) {
+      notify("WhisperMac is busy. Try again when the current operation finishes.");
+      return;
+    }
+
+    if (this.transcriptionPluginManager.getActivePlugin()?.name !== "whisper-cpp") {
+      notify("Language shortcuts require Whisper.cpp to be the active transcription plugin.");
+      return;
+    }
+
+    try {
+      this.transcriptionPluginManager.setSessionWhisperLanguage(language);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      notify(`Could not start ${languageLabel} dictation. ${detail}`);
+      return;
+    }
+
+    this.handleShortcutPress();
   }
 
   private handleOnboardingComplete(): void {

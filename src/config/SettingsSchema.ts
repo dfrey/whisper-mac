@@ -312,6 +312,30 @@ export const SETTINGS_SCHEMA: SettingsSection[] = [
         defaultValue: "Control+D",
       },
       {
+        key: "hotkeys.startStopDictationEnglish",
+        type: "hotkey",
+        label: "Start/Stop Dictation in English",
+        description:
+          "Start dictation with English selected, or stop the current recording. Requires Whisper.cpp and a model that supports English.",
+        defaultValue: "Control+Alt+1",
+      },
+      {
+        key: "hotkeys.startStopDictationFrench",
+        type: "hotkey",
+        label: "Start/Stop Dictation in French",
+        description:
+          "Start dictation with French selected, or stop the current recording. Requires Whisper.cpp and a model that supports French.",
+        defaultValue: "Control+Alt+2",
+      },
+      {
+        key: "hotkeys.startStopDictationItalian",
+        type: "hotkey",
+        label: "Start/Stop Dictation in Italian",
+        description:
+          "Start dictation with Italian selected, or stop the current recording. Requires Whisper.cpp and a model that supports Italian.",
+        defaultValue: "Control+Alt+3",
+      },
+      {
         key: "hotkeys.pushToTalk",
         type: "hotkey",
         label: "Push to Talk",
