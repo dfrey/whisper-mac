@@ -64,7 +64,7 @@ export class ShortcutManager {
 
     const shortcuts = [
       {
-        key: hotkeys.startStopDictation || "Control+D",
+        key: hotkeys.startStopDictation,
         handler: actions.onToggleRecording,
         description: "Start/Stop Dictation",
       },

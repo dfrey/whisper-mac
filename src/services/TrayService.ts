@@ -323,7 +323,7 @@ export class TrayService {
       // Get configured hotkey for start/stop dictation
       const hotkeySettings =
         (this.settingsManager.get("hotkeys") as Record<string, string>) || {};
-      const startStopHotkey = hotkeySettings.startStopDictation || "Control+D";
+      const startStopHotkey = hotkeySettings.startStopDictation;
       const activePluginState = this.pluginManager.getActivePlugin()?.getState();
       const isPluginLoading = !!activePluginState?.isLoading;
 
@@ -334,7 +334,7 @@ export class TrayService {
             : "Start Dictation",
           enabled: !isPluginLoading,
           click: () => this.onLeftClick(),
-          accelerator: startStopHotkey,
+          ...(startStopHotkey ? { accelerator: startStopHotkey } : {}),
         },
         { type: "separator" },
         { label: "Settings", click: () => this.onShowSettings() },

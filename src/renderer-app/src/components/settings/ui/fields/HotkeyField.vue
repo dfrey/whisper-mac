@@ -3,7 +3,7 @@
     <input
       type="text"
       class="form-control hotkey-input"
-      :value="modelValue"
+      :value="formatHotkeyDisplay(modelValue)"
       @keydown="captureHotkeyEvent"
       @focus="handleFocus"
       @blur="handleBlur"
@@ -31,6 +31,7 @@ import {
   normalizeKey,
   buildModifierParts,
 } from "../../../../utils/hotkey.js";
+import { formatHotkeyDisplay } from "../../../../composables/useHotkeyCapture.js";
 
 /**
  * HotkeyField Component
@@ -76,6 +77,8 @@ export default {
   },
 
   methods: {
+    formatHotkeyDisplay,
+
     /**
      * Handles input focus - suspends global shortcuts
      */
